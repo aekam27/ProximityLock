@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="background" x1="120" y1="80" x2="900" y2="950" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#55B7FF"/>
+      <stop offset="0.52" stop-color="#3977F6"/>
+      <stop offset="1" stop-color="#5145CC"/>
+    </linearGradient>
+    <linearGradient id="shield" x1="360" y1="220" x2="670" y2="820" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#E8F2FF"/>
+    </linearGradient>
+    <filter id="shadow" x="-30%" y="-30%" width="160%" height="170%">
+      <feDropShadow dx="0" dy="28" stdDeviation="28" flood-color="#102A70" flood-opacity="0.32"/>
+    </filter>
+  </defs>
+  <rect x="54" y="54" width="916" height="916" rx="214" fill="url(#background)"/>
+  <circle cx="512" cy="512" r="343" fill="#FFFFFF" opacity="0.08"/>
+  <circle cx="512" cy="512" r="278" fill="none" stroke="#FFFFFF" stroke-width="12" opacity="0.11"/>
+  <path d="M512 186C573 235 653 263 744 275V493C744 661 650 792 512 856C374 792 280 661 280 493V275C371 263 451 235 512 186Z" fill="url(#shield)" filter="url(#shadow)"/>
+  <path d="M512 271C554 302 603 323 656 336V488C656 602 597 691 512 739C427 691 368 602 368 488V336C421 323 470 302 512 271Z" fill="#3977F6" opacity="0.12"/>
+  <rect x="389" y="454" width="246" height="202" rx="52" fill="#3977F6"/>
+  <path d="M438 460V415C438 314 586 314 586 415V460" fill="none" stroke="#3977F6" stroke-width="48" stroke-linecap="round"/>
+  <circle cx="512" cy="545" r="30" fill="#FFFFFF"/>
+  <rect x="500" y="554" width="24" height="48" rx="12" fill="#FFFFFF"/>
+  <path d="M211 383C175 428 155 473 151 520" fill="none" stroke="#FFFFFF" stroke-width="24" stroke-linecap="round" opacity="0.74"/>
+  <path d="M160 326C103 394 75 462 75 532" fill="none" stroke="#FFFFFF" stroke-width="18" stroke-linecap="round" opacity="0.42"/>
+  <path d="M813 383C849 428 869 473 873 520" fill="none" stroke="#FFFFFF" stroke-width="24" stroke-linecap="round" opacity="0.74"/>
+  <path d="M864 326C921 394 949 462 949 532" fill="none" stroke="#FFFFFF" stroke-width="18" stroke-linecap="round" opacity="0.42"/>
+</svg>
