@@ -1,41 +1,44 @@
 #!/bin/zsh
 set -euo pipefail
 
-PROJECT_DIR="${0:A:h}"
-BUILD_DIR="$PROJECT_DIR/.app-build"
-APP_DIR="$BUILD_DIR/Proximity Lock.app"
-CONTENTS_DIR="$APP_DIR/Contents"
-ICONSET_DIR="$BUILD_DIR/AppIcon.iconset"
+cd "${0:A:h}"
+out="$PWD/.app-build"
+mkdir -p "$out"
+stage="$(mktemp -d "$out/build.XXXXXXXX")"
+trap 'rm -rf -- "$stage"' EXIT
+app="$stage/Proximity Lock.app"
+iconset="$stage/AppIcon.iconset"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$iconset"
 
-cd "$PROJECT_DIR"
-swift build -c release --arch arm64 --arch x86_64
-BIN_DIR="$(swift build -c release --arch arm64 --arch x86_64 --show-bin-path)"
-
-rm -rf "$APP_DIR"
-mkdir -p "$CONTENTS_DIR/MacOS" "$CONTENTS_DIR/Resources"
-cp "$BIN_DIR/ProximityLock" "$CONTENTS_DIR/MacOS/ProximityLock"
-cp "$PROJECT_DIR/Info.plist" "$CONTENTS_DIR/Info.plist"
-
-rm -rf "$ICONSET_DIR" "$BUILD_DIR/AppIcon.svg.png"
-mkdir -p "$ICONSET_DIR"
-qlmanage -t -s 1024 -o "$BUILD_DIR" "$PROJECT_DIR/Assets/AppIcon.svg" >/dev/null 2>&1
-for spec in \
-    "16 icon_16x16.png" \
-    "32 icon_16x16@2x.png" \
-    "32 icon_32x32.png" \
-    "64 icon_32x32@2x.png" \
-    "128 icon_128x128.png" \
-    "256 icon_128x128@2x.png" \
-    "256 icon_256x256.png" \
-    "512 icon_256x256@2x.png" \
-    "512 icon_512x512.png" \
-    "1024 icon_512x512@2x.png"; do
-    size="${spec%% *}"
-    name="${spec#* }"
-    sips -z "$size" "$size" "$BUILD_DIR/AppIcon.svg.png" --out "$ICONSET_DIR/$name" >/dev/null
+xcrun swift build -c release --arch arm64 --arch x86_64
+bin="$(xcrun swift build -c release --arch arm64 --arch x86_64 --show-bin-path)"
+cp "$bin/ProximityLock" "$app/Contents/MacOS/"
+cp Info.plist "$app/Contents/"
+qlmanage -t -s 1024 -o "$stage" "$PWD/Assets/AppIcon.svg" >/dev/null
+for size in 16 32 128 256 512; do
+    sips -z "$size" "$size" "$stage/AppIcon.svg.png" --out "$iconset/icon_${size}x${size}.png" >/dev/null
+    sips -z "$((2 * size))" "$((2 * size))" "$stage/AppIcon.svg.png" --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
 done
-iconutil -c icns "$ICONSET_DIR" -o "$CONTENTS_DIR/Resources/AppIcon.icns"
+iconutil -c icns "$iconset" -o "$app/Contents/Resources/AppIcon.icns"
+codesign --force --sign - "$app"
+codesign --verify --strict --verbose=2 "$app"
+architectures=" $(xcrun lipo -archs "$app/Contents/MacOS/ProximityLock") "
+for arch in arm64 x86_64; do
+    if [[ "$architectures" != *" $arch "* ]]; then
+        echo "Missing $arch in$architectures" >&2
+        exit 1
+    fi
+done
+"$app/Contents/MacOS/ProximityLock" --replay
 
-codesign --force --deep --sign - "$APP_DIR"
-
-echo "$APP_DIR"
+version="$(plutil -extract CFBundleShortVersionString raw Info.plist)"
+zip="ProximityLock-macOS-$version.zip"
+ditto -c -k --sequesterRsrc --keepParent "$app" "$out/$zip"
+(cd "$out" && shasum -a 256 "$zip" > SHA256SUMS)
+# Only replace our own generated bundle after verification succeeds.
+if [[ -e "$out/Proximity Lock.app" ]]; then
+    mv "$out/Proximity Lock.app" "$stage/previous.app"
+fi
+mv "$app" "$out/Proximity Lock.app"
+echo "$out/Proximity Lock.app"
+echo "$out/$zip"

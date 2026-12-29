@@ -27,8 +27,20 @@ struct RobustRSSIFilter {
         totalSampleCount = 0
     }
 
-    mutating func add(_ rawValue: Int, at date: Date = Date()) -> RSSIEstimate? {
-        guard (-127 ... 20).contains(rawValue), rawValue != 127 else { return estimate }
+    static func isValid(_ rawValue: Int) -> Bool {
+        (-127 ... 20).contains(rawValue)
+    }
+
+    mutating func add(_ rawValue: Int, at date: Date = Date(), maxGap: TimeInterval = 30) -> RSSIEstimate? {
+        guard Self.isValid(rawValue) else { return nil }
+        if let previous = samples.last {
+            let gap = date.timeIntervalSince(previous.date)
+            if gap < 0 || gap > maxGap {
+                // The smoother and the median must describe the same observation window.
+                samples.removeAll(keepingCapacity: true)
+                filteredValue = nil
+            }
+        }
 
         samples.append(Sample(value: Double(rawValue), date: date))
         totalSampleCount += 1
@@ -48,6 +60,34 @@ struct RobustRSSIFilter {
             filteredValue = robustCenter
         }
         return estimate
+    }
+
+    // Allow four advertising intervals and a little jitter. Use the same
+    // deadline for declaring an absence and for starting the next window.
+    var advertisingTimeout: TimeInterval {
+        max(5, min(20, (expectedInterval ?? 1.75) * 4 + 1.5))
+    }
+
+    mutating func addAdvertisement(_ rawValue: Int, at date: Date) {
+        _ = add(rawValue, at: date, maxGap: advertisingTimeout)
+    }
+
+    func advertisementReading(at date: Date) -> SignalReading {
+        guard let latest = samples.last, let estimate else { return .missing() }
+        let age = date.timeIntervalSince(latest.date)
+        let limit = advertisingTimeout
+        guard age >= 0, age <= limit else {
+            return .missing(
+                lastSeenAge: max(0, age), expectedInterval: estimate.expectedInterval,
+                sampleCount: estimate.totalSampleCount
+            )
+        }
+        let freshness = max(0.35, 1 - (age / limit) * 0.55)
+        return .present(
+            rssi: estimate.filtered, rawRSSI: estimate.raw,
+            confidence: estimate.confidence * freshness, sampleCount: estimate.totalSampleCount,
+            lastSeenAge: age, expectedInterval: estimate.expectedInterval
+        )
     }
 
     var estimate: RSSIEstimate? {
@@ -107,6 +147,10 @@ struct CalibrationRecommendation: Equatable {
     let recommendedThreshold: Int
     let separation: Int
     let quality: Quality
+
+    var isUsable: Bool {
+        separation >= 6 && recommendedThreshold < boundaryRSSI
+    }
 }
 
 enum CalibrationAnalyzer {

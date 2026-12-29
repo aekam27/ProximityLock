@@ -2,7 +2,23 @@ import CoreBluetooth
 import Foundation
 import IOBluetooth
 
-final class BluetoothScanner: NSObject, CBCentralManagerDelegate {
+protocol DeviceScanning: AnyObject {
+    var onDevicesChanged: (() -> Void)? { get set }
+    var onBluetoothStateChanged: (() -> Void)? { get set }
+    var onScanStateChanged: (() -> Void)? { get set }
+    var bluetoothStateText: String { get }
+    var isPoweredOn: Bool { get }
+    var isScanning: Bool { get }
+    func setTrackedDevice(_ device: TrackedDevice?)
+    func setSessionActive(_ active: Bool)
+    func setMonitoringEnabled(_ enabled: Bool)
+    func discardReadings()
+    func refresh()
+    func availableDevices(selectedDevice: TrackedDevice?) -> [TrackedDevice]
+    func reading(for device: TrackedDevice) -> SignalReading
+}
+
+final class BluetoothScanner: NSObject, CBCentralManagerDelegate, DeviceScanning {
     struct BLEObservation {
         var device: TrackedDevice
         var lastSeen: Date
@@ -53,6 +69,7 @@ final class BluetoothScanner: NSObject, CBCentralManagerDelegate {
         if central.state == .poweredOn {
             updateScanningMode()
         } else {
+            discardReadings()
             stopScanWorkItem?.cancel()
             stopScanning()
         }
@@ -67,7 +84,7 @@ final class BluetoothScanner: NSObject, CBCentralManagerDelegate {
         rssi RSSI: NSNumber
     ) {
         // Core Bluetooth uses 127 when no meaningful RSSI is available.
-        guard RSSI.intValue != 127 else { return }
+        guard sessionIsActive, isPoweredOn, RobustRSSIFilter.isValid(RSSI.intValue) else { return }
 
         let advertisedName = advertisementData[CBAdvertisementDataLocalNameKey] as? String
         let suffix = peripheral.identifier.uuidString.suffix(4)
@@ -85,11 +102,11 @@ final class BluetoothScanner: NSObject, CBCentralManagerDelegate {
             existing.lastSeen = now
             existing.device = descriptor
             existing.transmitPower = transmitPower ?? existing.transmitPower
-            _ = existing.filter.add(RSSI.intValue, at: now)
+            existing.filter.addAdvertisement(RSSI.intValue, at: now)
             observations[peripheral.identifier] = existing
         } else {
             var filter = RobustRSSIFilter()
-            _ = filter.add(RSSI.intValue, at: now)
+            filter.addAdvertisement(RSSI.intValue, at: now)
             observations[peripheral.identifier] = BLEObservation(
                 device: descriptor,
                 lastSeen: now,
@@ -115,6 +132,14 @@ final class BluetoothScanner: NSObject, CBCentralManagerDelegate {
         updateScanningMode()
     }
 
+    func discardReadings() {
+        classicFilters.removeAll()
+        // Retain names for the picker, but a discovery snapshot cannot arm a new session.
+        for key in Array(observations.keys) {
+            observations[key]?.filter.reset()
+        }
+    }
+
     func setSessionActive(_ active: Bool) {
         sessionIsActive = active
         updateScanningMode()
@@ -127,7 +152,7 @@ final class BluetoothScanner: NSObject, CBCentralManagerDelegate {
 
     func refresh() {
         observations = observations.filter { Date().timeIntervalSince($0.value.lastSeen) < 60 }
-        startDiscoveryWindow()
+        updateScanningMode()
         onDevicesChanged?()
     }
 
@@ -160,7 +185,7 @@ final class BluetoothScanner: NSObject, CBCentralManagerDelegate {
     }
 
     func reading(for device: TrackedDevice) -> SignalReading {
-        guard sessionIsActive else { return .missing() }
+        guard sessionIsActive, isPoweredOn else { return .missing() }
 
         switch device.kind {
         case .pairedBluetooth:
@@ -174,11 +199,12 @@ final class BluetoothScanner: NSObject, CBCentralManagerDelegate {
         let address = String(device.id.dropFirst("classic:".count))
         guard let bluetoothDevice = IOBluetoothDevice(addressString: address),
               bluetoothDevice.isConnected() else {
-            return .missing(sampleCount: classicFilters[device.id]?.totalSampleCount ?? 0)
+            classicFilters[device.id] = nil
+            return .missing()
         }
 
         let rawValue = Int(bluetoothDevice.rawRSSI())
-        guard rawValue != 127 else {
+        guard RobustRSSIFilter.isValid(rawValue) else {
             return .present(
                 rssi: nil,
                 confidence: 1,
@@ -201,34 +227,8 @@ final class BluetoothScanner: NSObject, CBCentralManagerDelegate {
     private func bleReading(for device: TrackedDevice) -> SignalReading {
         let idText = String(device.id.dropFirst("ble:".count))
         guard let uuid = UUID(uuidString: idText),
-              let observation = observations[uuid],
-              let estimate = observation.filter.estimate else {
-            return .missing()
-        }
-
-        let age = Date().timeIntervalSince(observation.lastSeen)
-        // Learn each peripheral's advertising cadence. Four expected intervals
-        // plus a small radio-jitter allowance avoids false dropouts, while the
-        // cap still detects a genuinely absent device promptly.
-        let expected = estimate.expectedInterval
-        let staleAfter = max(5, min(20, (expected ?? 1.75) * 4 + 1.5))
-        guard age <= staleAfter else {
-            return .missing(
-                lastSeenAge: age,
-                expectedInterval: expected,
-                sampleCount: estimate.totalSampleCount
-            )
-        }
-
-        let freshness = max(0.35, 1 - (age / staleAfter) * 0.55)
-        return .present(
-            rssi: estimate.filtered,
-            rawRSSI: estimate.raw,
-            confidence: estimate.confidence * freshness,
-            sampleCount: estimate.totalSampleCount,
-            lastSeenAge: age,
-            expectedInterval: expected
-        )
+              let observation = observations[uuid] else { return .missing() }
+        return observation.filter.advertisementReading(at: Date())
     }
 
     private func updateScanningMode() {

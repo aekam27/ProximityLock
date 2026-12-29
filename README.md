@@ -1,61 +1,73 @@
 # Proximity Lock for macOS
 
-Proximity Lock is a native, local-only menu-bar app that locks your Mac after a selected Bluetooth device moves away. Version 1.1 adds device-specific calibration and a faster, more robust signal engine.
+A menu bar app that locks your Mac when a selected Bluetooth device goes away. Try **Practice** first to see when it would lock. Signal processing runs on the Mac. There are no accounts, analytics or network services.
 
-[Download the latest macOS release](https://github.com/aekam27/ProximityLock/releases/latest)
+[Download 1.2.0 for Mac](https://github.com/aekam27/ProximityLock/releases/download/v1.2.0/ProximityLock-macOS-1.2.0.zip) · [Release and SHA-256 checksum](https://github.com/aekam27/ProximityLock/releases/tag/v1.2.0) · [Offline experiment](#replay-a-signal-gap)
 
-It supports:
+Requires macOS 13 or later on Apple silicon or Intel. The app is signed ad hoc and has no Apple notarization. macOS may block a downloaded build. Review the source and build it locally if you prefer.
 
-- Paired Bluetooth devices: connection state, plus signal strength when the device exposes RSSI.
-- Nearby Bluetooth Low Energy (BLE) advertisers: recent advertisements and smoothed RSSI.
-- Guided two-point calibration for the device’s normal position and preferred lock boundary.
-- Robust rolling-median + asymmetric smoothing that rejects one-off radio spikes while reacting quickly to sustained movement away.
-- Adaptive BLE dropout timing learned from each device’s actual advertising cadence.
-- Device-specific thresholds, calibration results, and 5–120 second confirmation times.
-- Safe arming: the app must see the device nearby before it can lock.
-- Automatic pausing while the Mac is asleep or already locked, a fresh wake/unlock safety cycle, and a one-lock-per-absence latch.
-- Energy-aware scanning: high-frequency duplicate BLE scanning runs only while monitoring a selected BLE device or calibrating.
-- Optional Launch at Login.
+## Try it at your desk
 
-## Requirements
+1. Unzip the download, move **Proximity Lock.app** to Applications and open it. Allow Bluetooth access. Use the menu bar icon to open the settings.
+2. Select a connected paired device or click **Scan** to find a nearby Bluetooth Low Energy (BLE) advertiser.
+3. With protection off, click **Start Practice**. Keep the device close until the app sees it. Walk away, wait for the countdown, then return. The menu counts one simulated lock per absence. Practice needs no Accessibility access and never sends a shortcut.
+4. Choose **End Practice**. If your device reports signal strength, use **Calibrate…** to measure its usual position for eight seconds and the desired boundary for ten. Each position needs at least three updates. A usable boundary must be weaker by at least 6 dB and fall within the adjustable range. Repeat Practice after tuning.
+5. For real locking, choose **Grant Permission** and allow Proximity Lock under **System Settings → Privacy & Security → Accessibility**. **Test Lock…** immediately sends Control–Command–Q. Save your work first.
+6. Choose **Start Protection**. Begin with the 20-second confirmation time. The app must see the device nearby before a countdown can start. Changing devices or starting calibration stops protection. Start it again explicitly when ready.
 
-- macOS 13 Ventura or later.
-- Bluetooth permission.
-- Accessibility permission, used only to send macOS's standard Control–Command–Q lock shortcut.
+<img src="docs/practice.png" width="520" alt="Practice shows a three-second countdown with no lock shortcut and a simulated Desk beacon.">
+<img src="docs/menu.png" width="275" alt="The menu shows one simulated lock and offers End Practice.">
 
-## Install and use
+_Example views rendered with a fictional beacon and a five-second confirmation time._
 
-1. Move **Proximity Lock.app** into `/Applications`.
-2. Open it. Because this build is ad-hoc signed rather than notarized with a paid Apple Developer ID, another Mac may block the first launch. After trying once, open **System Settings → Privacy & Security** and choose **Open Anyway** for Proximity Lock.
-3. Allow Bluetooth access when macOS asks.
-4. In the app, select a paired device or a nearby BLE advertiser.
-5. Click **Grant Permission** and allow Proximity Lock under **System Settings → Privacy & Security → Accessibility**.
-6. Click **Calibrate…** and measure the device nearby and at your preferred lock boundary. If the device exposes connection state but not RSSI, use the default threshold and disconnection detection instead.
-7. Keep the 20-second confirmation time initially, then click **Start Protection**.
-8. Use **Test Lock…** before relying on automatic locking.
+## Choose a device
 
-Apple's setup references:
+- A connected watch or headset can expose a signal or just a connection. When signal strength is unavailable, the app can detect only disconnection.
+- A BLE tracker needs a stable identifier and regular advertisements. A silent phone, rotating identifier or radio interference can look like an absence. Walk your usual route in Practice and also leave the device on your desk for a few minutes.
+- Signal strength varies with obstacles and orientation. The threshold is in dBm, not metres. A less negative threshold generally makes the lock trigger sooner. Profiles store the threshold, calibration and confirmation time (5–120 seconds) separately for each device.
+- Protection is a convenience. Keep macOS’s own screen lock enabled and lock manually when needed. The app does not unlock your Mac.
 
-- [Allow Accessibility apps on Mac](https://support.apple.com/guide/mac-help/allow-accessibility-apps-to-access-your-mac-mh43185/mac)
-- [Open an app from an unknown developer](https://support.apple.com/guide/mac-help/open-a-mac-app-from-an-unknown-developer-mh40616/mac)
+## Replay a signal gap
 
-## Phone compatibility
-
-Bluetooth presence is not the same as Apple's Find My network. macOS can only observe a phone when the phone is paired and maintains a live Bluetooth connection, or when it actively advertises BLE. iPhones normally do not expose themselves as a continuous generic BLE beacon. Many Android phones also stop or randomize advertisements unless a beacon/companion app is running.
-
-For the most reliable setup, use a connected watch/headset, a BLE tracker that continuously advertises, or a phone running a BLE beacon app. Keep in mind that some BLE devices rotate their identity for privacy. Calibration should show at least 6 dB of separation; 11 dB or more is preferable.
-
-## Build from source
-
-Install Xcode or Xcode Command Line Tools, then run:
+From the folder containing the unpacked app, run the following command. It uses a simulated clock and does not start the app UI, access Bluetooth, change preferences or send a lock shortcut.
 
 ```sh
-chmod +x build-app.sh
-./build-app.sh
+"./Proximity Lock.app/Contents/MacOS/ProximityLock" --replay
 ```
 
-The universal Apple Silicon + Intel, ad-hoc-signed app is created under `.app-build/`. Run the 12 tests with `swift test`; use `swift test -c release` to verify the optimized build.
+In 1.1, an old −50 dBm estimate could survive a gap even after the original sample left the rolling window. The next −90 dBm sample became −75 dBm, just above the −78 dBm threshold. A new monitoring session could then request a lock without ever seeing a nearby device.
 
-## Privacy
+Version 1.2 clears both the rolling median and its smoothed estimate when the signal expires. The BLE deadline adapts to the device’s cadence within 5–20 seconds. Starting protection, resuming an active session and waking the Mac require fresh readings.
 
-All scanning and decisions happen locally on the Mac. The app has no networking code, analytics, or cloud service.
+| Simulated time | Expected result |
+| --- | --- |
+| 0 s, then 45 s | The old −50 expires. The new −90 stays −90. |
+| 74 s | Still waiting for a nearby device. No lock request. |
+| 75 s | A fresh −60 establishes proximity. |
+| 84 s | The signal is missing. Confirmation starts. |
+| 104 s | Exactly one simulated request. The replay prints `[104]` and `PASS`. |
+
+See the [scenario](Sources/ProximityLock/SignalReplay.swift) and [filter tests](Tests/ProximityLockTests/FreshSignalTests.swift).
+
+## Build and verify
+
+Use a Mac with full Xcode selected and Swift 5.10 or later. No external dependencies are required.
+
+```sh
+xcrun swift test
+xcrun swift test -c release
+./build-app.sh
+(cd .app-build && shasum -a 256 -c SHA256SUMS)
+```
+
+The script makes a universal app, checks both architectures and the ad hoc signature, runs the replay and writes the app, ZIP and SHA256SUMS to `.app-build/`. GitHub Actions also expands and tests the ZIP. The tests use simulated readings, isolated preferences and a substitute lock action.
+
+### Hardware checks
+
+Before relying on a specific device, check each of these on your own Mac.
+
+- Leave the device nearby in Practice, walk away briefly and return before the countdown ends. Then repeat for a full absence and check for a single simulated lock.
+- Sleep and wake the Mac with the device away. Confirm it waits for a nearby reading before another countdown. Interrupt calibration and check that a new measurement is required.
+- After saving work, check the actual lock shortcut and a full protected walk-away. If you turn on Launch at Login, check it after signing in again.
+
+The offline replay and automated tests cannot establish radio range, macOS permission behavior, login startup or actual screen locking on a specific Mac.

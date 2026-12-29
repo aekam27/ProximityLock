@@ -21,15 +21,13 @@ final class AppModel: ObservableObject {
     @Published private(set) var currentSignal = SignalReading.missing()
     @Published var errorMessage: String?
 
-    @Published var selectedDevice: TrackedDevice? {
+    @Published private(set) var selectedDevice: TrackedDevice? {
         didSet {
             persistSelectedDevice()
             scanner.setTrackedDevice(selectedDevice)
-            scanner.setMonitoringEnabled(isArmed || isCalibrationPresented)
+            scanner.setMonitoringEnabled(monitoring || isCalibrationPresented)
             applyProfileForSelectedDevice()
-            engine.reset()
-            currentSignal = .missing()
-            lastLockAttempt = nil
+            resetCycle()
             scheduleNextTick(after: 0.05)
         }
     }
@@ -46,6 +44,10 @@ final class AppModel: ObservableObject {
         didSet { defaults.set(isArmed, forKey: DefaultsKey.isArmed) }
     }
 
+    @Published private(set) var isPracticing = false
+    @Published private(set) var practiceCount = 0
+    private var monitoring: Bool { isArmed || isPracticing }
+
     @Published var isCalibrationPresented = false
     @Published private(set) var calibrationStage: CalibrationStage = .introduction
     @Published private(set) var calibrationProgress = 0.0
@@ -53,7 +55,12 @@ final class AppModel: ObservableObject {
     @Published private(set) var calibrationRecommendation: CalibrationRecommendation?
 
     private let defaults: UserDefaults
-    private let scanner: BluetoothScanner
+    private let scanner: any DeviceScanning
+    private let canSendLock: () -> Bool
+    private let sendLock: () -> Bool
+    private let automaticUpdates: Bool
+    private var suspendedFor: Set<SessionPause> = []
+    enum SessionPause { case sleeping, inactive }
     private var profiles: [String: DeviceProfile]
     private var isApplyingProfile = false
     private var engine = MonitoringEngine()
@@ -67,7 +74,16 @@ final class AppModel: ObservableObject {
     private var lastCalibrationSampleCount = -1
     private var nearCalibrationRSSI: Int?
 
-    init(defaults: UserDefaults = .standard, scanner: BluetoothScanner = BluetoothScanner()) {
+    init(
+        defaults: UserDefaults = .standard,
+        scanner: any DeviceScanning = BluetoothScanner(),
+        automaticUpdates: Bool = true,
+        canSendLock: @escaping () -> Bool = { LockController.hasAccessibilityPermission },
+        sendLock: @escaping () -> Bool = { LockController.lockScreen() }
+    ) {
+        self.automaticUpdates = automaticUpdates
+        self.canSendLock = canSendLock
+        self.sendLock = sendLock
         self.defaults = defaults
         self.scanner = scanner
         let decodedProfiles = (defaults.data(forKey: DefaultsKey.deviceProfiles)
@@ -113,11 +129,12 @@ final class AppModel: ObservableObject {
         refreshDevices()
         refreshBluetoothState()
         refreshPermissions()
-        if isArmed && !hasAccessibilityPermission {
+        if isArmed && (!hasAccessibilityPermission || selectedDevice == nil) {
             isArmed = false
         }
+        if isArmed { resetCycle() }
         scanner.setMonitoringEnabled(isArmed)
-        registerWorkspaceObservers()
+        if automaticUpdates { registerWorkspaceObservers() }
         scheduleNextTick(after: 0.1)
     }
 
@@ -132,7 +149,27 @@ final class AppModel: ObservableObject {
     }
 
     var menuBarSymbol: String {
-        phase.symbol
+        isPracticing ? "figure.walk" : phase.symbol
+    }
+
+    var statusTitle: String {
+        guard isPracticing else { return phase.shortTitle }
+        switch phase {
+        case .disarmed, .waitingForDevice: return "Practice · Waiting for device"
+        case .paused: return "Practice paused"
+        case .safe: return "Practice · Device nearby"
+        case .warning: return "Practice · Device away"
+        case .lockedUntilReturn: return "Practice · Would lock now"
+        }
+    }
+
+    var signalSummary: String {
+        if let age = currentSignal.lastSeenAge, selectedDevice?.kind == .nearbyBLE {
+            let seconds = max(0, Int(age))
+            return seconds == 0 ? "Just seen" : "Last seen \(seconds)s ago"
+        }
+        if currentSignal.presence == .missing { return "Waiting for a fresh reading" }
+        return currentSignal.rssi == nil ? "Connected without a distance reading" : "Connected"
     }
 
     var signalQuality: SignalQuality {
@@ -153,6 +190,16 @@ final class AppModel: ObservableObject {
     }
 
     var statusDetail: String {
+        if isPracticing {
+            switch phase {
+            case .warning(_, let seconds): return "Would lock in \(seconds)s. No shortcut will be sent."
+            case .lockedUntilReturn: return "Bring the device back to repeat the test."
+            case .safe: return "Take the device with you to try the countdown."
+            case .waitingForDevice: return "Bring the device nearby to begin. No lock shortcut will be sent."
+            case .paused: return "Waiting for the Mac to wake and the session to resume."
+            case .disarmed: break
+            }
+        }
         switch phase {
         case .disarmed:
             if selectedDevice == nil { return "Choose a device to begin" }
@@ -178,10 +225,9 @@ final class AppModel: ObservableObject {
     }
 
     func selectDevice(id: String) {
-        if isArmed {
-            isArmed = false
-            scanner.setMonitoringEnabled(isCalibrationPresented)
-        }
+        guard !isCalibrationPresented, id != selectedDeviceID else { return }
+        if isPracticing { setPractice(false) }
+        if isArmed { setArmed(false) }
         selectedDevice = devices.first(where: { $0.id == id })
     }
 
@@ -201,7 +247,32 @@ final class AppModel: ObservableObject {
         NSWorkspace.shared.open(url)
     }
 
+    private func resetCycle() {
+        scanner.discardReadings()
+        engine.reset()
+        lastLockAttempt = nil
+        currentSignal = .missing()
+        phase = monitoring ? (isSessionActive ? .waitingForDevice : .paused) : .disarmed
+    }
+
+    func setPractice(_ enabled: Bool) {
+        guard !isArmed, !isCalibrationPresented, enabled != isPracticing else { return }
+        if enabled {
+            guard selectedDevice != nil, scanner.isPoweredOn, isSessionActive else {
+                errorMessage = "Choose a device and turn on Bluetooth to start practice."
+                return
+            }
+            practiceCount = 0
+        }
+        errorMessage = nil
+        isPracticing = enabled
+        resetCycle()
+        scanner.setMonitoringEnabled(enabled)
+        scheduleNextTick(after: 0.1)
+    }
+
     func setArmed(_ armed: Bool) {
+        guard !isPracticing, !isCalibrationPresented, armed != isArmed else { return }
         if armed {
             guard selectedDevice != nil else {
                 errorMessage = "Choose a Bluetooth device before starting protection."
@@ -221,8 +292,7 @@ final class AppModel: ObservableObject {
 
         isArmed = armed
         scanner.setMonitoringEnabled(armed || isCalibrationPresented)
-        engine.reset()
-        lastLockAttempt = nil
+        resetCycle()
         errorMessage = nil
         evaluateNow()
         scheduleNextTick(after: armed ? 0.25 : nil)
@@ -239,7 +309,8 @@ final class AppModel: ObservableObject {
     }
 
     func testLock() {
-        if LockController.lockScreen() {
+        guard !isPracticing, !isCalibrationPresented else { return }
+        if sendLock() {
             errorMessage = nil
         } else {
             errorMessage = "Allow Proximity Lock in System Settings → Privacy & Security → Accessibility, then try again."
@@ -261,6 +332,7 @@ final class AppModel: ObservableObject {
     // MARK: - Guided calibration
 
     func beginCalibration() {
+        guard !isPracticing, isSessionActive else { return }
         guard selectedDevice != nil else {
             errorMessage = "Choose a device before calibrating."
             return
@@ -278,26 +350,28 @@ final class AppModel: ObservableObject {
         scheduleNextTick(after: 0.1)
     }
 
-    func startNearCalibration() {
+    func startNearCalibration(at now: Date = Date()) {
+        guard isCalibrationPresented, calibrationStage == .introduction, isSessionActive else { return }
         guard currentSignal.rssi != nil else {
             calibrationStage = .failed("No live distance signal is available. Make sure the device is connected or actively advertising BLE.")
             return
         }
         nearCalibrationSamples.removeAll(keepingCapacity: true)
-        calibrationEndsAt = Date().addingTimeInterval(8)
+        calibrationEndsAt = now.addingTimeInterval(8)
         lastCalibrationSampleCount = currentSignal.sampleCount
         calibrationProgress = 0
         calibrationStage = .measuringNear
         scheduleNextTick(after: 0.1)
     }
 
-    func startBoundaryCalibration() {
+    func startBoundaryCalibration(at now: Date = Date()) {
+        guard isCalibrationPresented, calibrationStage == .moveToBoundary, isSessionActive else { return }
         guard nearCalibrationRSSI != nil else {
             calibrationStage = .failed("The nearby measurement was not completed. Please start again.")
             return
         }
         boundaryCalibrationSamples.removeAll(keepingCapacity: true)
-        calibrationEndsAt = Date().addingTimeInterval(10)
+        calibrationEndsAt = now.addingTimeInterval(10)
         lastCalibrationSampleCount = currentSignal.sampleCount
         calibrationProgress = 0
         calibrationStage = .measuringBoundary
@@ -305,7 +379,8 @@ final class AppModel: ObservableObject {
     }
 
     func applyCalibration() {
-        guard let recommendation = calibrationRecommendation,
+        guard isCalibrationPresented, calibrationStage == .result,
+              let recommendation = calibrationRecommendation, recommendation.isUsable,
               let selectedDevice else { return }
         isApplyingProfile = true
         threshold = Double(recommendation.recommendedThreshold)
@@ -325,6 +400,7 @@ final class AppModel: ObservableObject {
     }
 
     func retryCalibration() {
+        calibrationEndsAt = nil
         calibrationStage = .introduction
         calibrationProgress = 0
         calibrationRecommendation = nil
@@ -334,8 +410,10 @@ final class AppModel: ObservableObject {
     }
 
     func cancelCalibration() {
+        calibrationEndsAt = nil
+        calibrationRecommendation = nil
         isCalibrationPresented = false
-        scanner.setMonitoringEnabled(isArmed)
+        scanner.setMonitoringEnabled(monitoring)
         calibrationStage = .introduction
         calibrationProgress = 0
         scheduleNextTick()
@@ -350,9 +428,9 @@ final class AppModel: ObservableObject {
         scheduleNextTick()
     }
 
-    private func evaluateNow() {
+    func evaluateNow(at now: Date = Date()) {
         guard isSessionActive else {
-            phase = isArmed ? .paused : .disarmed
+            phase = monitoring ? .paused : .disarmed
             return
         }
         guard let selectedDevice else {
@@ -363,29 +441,34 @@ final class AppModel: ObservableObject {
 
         let reading = scanner.reading(for: selectedDevice)
         currentSignal = reading
-        advanceCalibration(with: reading)
+        advanceCalibration(with: reading, at: now)
 
         let decision = engine.evaluate(
-            armed: isArmed,
+            armed: monitoring,
             reading: reading,
-            at: Date(),
+            at: now,
             threshold: Int(threshold.rounded()),
             graceSeconds: graceSeconds
         )
         phase = decision.phase
 
-        if decision.shouldLock {
-            attemptAutomaticLock()
+        guard decision.shouldLock else { return }
+        if isPracticing {
+            practiceCount += 1
+            engine.markLockSucceeded()
+            phase = .lockedUntilReturn
+        } else if isArmed {
+            attemptAutomaticLock(at: now)
         }
     }
 
-    private func attemptAutomaticLock() {
-        if let lastLockAttempt, Date().timeIntervalSince(lastLockAttempt) < 10 {
+    private func attemptAutomaticLock(at now: Date) {
+        if let lastLockAttempt, now.timeIntervalSince(lastLockAttempt) < 10 {
             return
         }
-        lastLockAttempt = Date()
+        lastLockAttempt = now
 
-        if LockController.lockScreen() {
+        if sendLock() {
             engine.markLockSucceeded()
             phase = .lockedUntilReturn
             errorMessage = nil
@@ -394,8 +477,8 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func advanceCalibration(with reading: SignalReading) {
-        calibrationLiveRSSI = reading.rssi
+    private func advanceCalibration(with reading: SignalReading, at now: Date) {
+        calibrationLiveRSSI = reading.rawRSSI ?? reading.rssi
         guard isCalibrationPresented,
               let calibrationEndsAt else { return }
 
@@ -406,7 +489,7 @@ final class AppModel: ObservableObject {
         default: return
         }
 
-        if let rssi = reading.rssi,
+        if let rssi = calibrationLiveRSSI,
            reading.sampleCount != lastCalibrationSampleCount {
             lastCalibrationSampleCount = reading.sampleCount
             if calibrationStage == .measuringNear {
@@ -416,10 +499,11 @@ final class AppModel: ObservableObject {
             }
         }
 
-        let remaining = max(0, calibrationEndsAt.timeIntervalSinceNow)
+        let remaining = max(0, calibrationEndsAt.timeIntervalSince(now))
         calibrationProgress = min(1, max(0, 1 - remaining / duration))
         guard remaining <= 0 else { return }
 
+        self.calibrationEndsAt = nil
         if calibrationStage == .measuringNear {
             guard nearCalibrationSamples.count >= 3 else {
                 calibrationStage = .failed("Not enough signal updates arrived. Keep the device connected, then retry.")
@@ -435,13 +519,17 @@ final class AppModel: ObservableObject {
                 calibrationStage = .failed("Not enough boundary signal updates arrived. Keep the device visible and retry.")
                 return
             }
+            guard result.isUsable else {
+                calibrationStage = .failed("The two signals are too close or outside the adjustable range. Try a clearer boundary with at least 6 dB of separation.")
+                return
+            }
             calibrationRecommendation = result
             calibrationStage = .result
         }
-        self.calibrationEndsAt = nil
     }
 
     private func scheduleNextTick(after override: TimeInterval? = nil) {
+        guard automaticUpdates else { return }
         timer?.invalidate()
         let interval = override ?? preferredTickInterval
         let newTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: false) { [weak self] _ in
@@ -456,7 +544,7 @@ final class AppModel: ObservableObject {
     private var preferredTickInterval: TimeInterval {
         guard isSessionActive else { return 8 }
         if calibrationStage == .measuringNear || calibrationStage == .measuringBoundary { return 0.5 }
-        if isArmed { return 1 }
+        if monitoring { return 1 }
         if isCalibrationPresented { return 1 }
         return selectedDevice == nil ? 6 : 2
     }
@@ -465,44 +553,33 @@ final class AppModel: ObservableObject {
 
     private func registerWorkspaceObservers() {
         let center = NSWorkspace.shared.notificationCenter
-        let pauseNames: [Notification.Name] = [
-            NSWorkspace.sessionDidResignActiveNotification,
-            NSWorkspace.willSleepNotification
+        let events: [(Notification.Name, SessionPause, Bool)] = [
+            (NSWorkspace.sessionDidResignActiveNotification, .inactive, true),
+            (NSWorkspace.willSleepNotification, .sleeping, true),
+            (NSWorkspace.sessionDidBecomeActiveNotification, .inactive, false),
+            (NSWorkspace.didWakeNotification, .sleeping, false)
         ]
-        let resumeNames: [Notification.Name] = [
-            NSWorkspace.sessionDidBecomeActiveNotification,
-            NSWorkspace.didWakeNotification
-        ]
-
-        for name in pauseNames {
+        for (name, reason, paused) in events {
             workspaceObservers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                Task { @MainActor in self?.pauseForInactiveSession() }
-            })
-        }
-        for name in resumeNames {
-            workspaceObservers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                Task { @MainActor in self?.resumeActiveSession() }
+                MainActor.assumeIsolated { self?.setPaused(paused, for: reason) }
             })
         }
     }
 
-    private func pauseForInactiveSession() {
-        isSessionActive = false
-        scanner.setSessionActive(false)
-        engine.reset()
-        phase = isArmed ? .paused : .disarmed
-        scheduleNextTick()
-    }
-
-    private func resumeActiveSession() {
-        isSessionActive = true
-        scanner.setSessionActive(true)
-        scanner.setTrackedDevice(selectedDevice)
-        scanner.setMonitoringEnabled(isArmed || isCalibrationPresented)
-        engine.reset()
-        lastLockAttempt = nil
-        currentSignal = .missing()
-        scheduleNextTick(after: 1)
+    func setPaused(_ paused: Bool, for reason: SessionPause) {
+        if paused { suspendedFor.insert(reason) } else { suspendedFor.remove(reason) }
+        let active = suspendedFor.isEmpty
+        guard active != isSessionActive else { return }
+        isSessionActive = active
+        if !active && isCalibrationPresented {
+            calibrationEndsAt = nil
+            calibrationLiveRSSI = nil
+            calibrationRecommendation = nil
+            calibrationStage = .failed("Your session was interrupted. Measure again when the device is nearby.")
+        }
+        resetCycle()
+        scanner.setSessionActive(active)
+        scheduleNextTick(after: active ? 1 : nil)
     }
 
     private func applyProfileForSelectedDevice() {
@@ -539,8 +616,8 @@ final class AppModel: ObservableObject {
     }
 
     private func refreshPermissions() {
-        hasAccessibilityPermission = LockController.hasAccessibilityPermission
-        launchAtLogin = LaunchAtLoginController.isEnabled
+        hasAccessibilityPermission = canSendLock()
+        if automaticUpdates { launchAtLogin = LaunchAtLoginController.isEnabled }
     }
 
     private func refreshBluetoothState() {
