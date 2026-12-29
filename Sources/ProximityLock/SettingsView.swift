@@ -19,7 +19,7 @@ struct SettingsView: View {
                 protectionCard
                 deviceCard
                 tuningCard
-                permissionCard
+                if !model.isPracticing { permissionCard }
                 optionsCard
                 compatibilityNote
             }
@@ -27,7 +27,7 @@ struct SettingsView: View {
         }
         .frame(minWidth: 580, idealWidth: 620, minHeight: 650, idealHeight: 760)
         .background(Color(nsColor: .windowBackgroundColor))
-        .sheet(isPresented: $model.isCalibrationPresented) {
+        .sheet(isPresented: $model.isCalibrationPresented, onDismiss: model.cancelCalibration) {
             CalibrationView(model: model)
         }
         .alert(
@@ -62,21 +62,22 @@ struct SettingsView: View {
     private var protectionCard: some View {
         VStack(spacing: 14) {
             HStack(spacing: 14) {
-                Image(systemName: model.phase.symbol)
+                Image(systemName: model.menuBarSymbol)
                     .font(.system(size: 30))
                     .foregroundStyle(statusColor)
                     .symbolRenderingMode(.hierarchical)
                     .frame(width: 38)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(model.phase.shortTitle)
+                    Text(model.statusTitle)
                         .font(.title3.bold())
                     Text(model.statusDetail)
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button(model.isArmed ? "Stop Protection" : "Start Protection") {
-                    model.setArmed(!model.isArmed)
+                Button(model.isPracticing ? "End Practice" : (model.isArmed ? "Stop Protection" : "Start Protection")) {
+                    if model.isPracticing { model.setPractice(false) }
+                    else { model.setArmed(!model.isArmed) }
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(model.isArmed ? .red : .blue)
@@ -84,6 +85,21 @@ struct SettingsView: View {
                 .disabled(!model.isArmed && model.selectedDevice == nil)
             }
 
+            if model.isPracticing {
+                Label("Practice only · Simulated locks: \(model.practiceCount)", systemImage: "figure.walk")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.blue)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else if !model.isArmed {
+                HStack {
+                    Text("Try the countdown without locking your Mac.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Start Practice") { model.setPractice(true) }
+                        .disabled(model.selectedDevice == nil || !model.isSessionActive)
+                }
+            }
             Divider()
 
             HStack(spacing: 10) {
@@ -98,9 +114,9 @@ struct SettingsView: View {
                     ready: model.bluetoothStateText == "Bluetooth on"
                 )
                 readinessPill(
-                    title: model.hasAccessibilityPermission ? "Lock allowed" : "Lock permission",
-                    symbol: model.hasAccessibilityPermission ? "checkmark.circle.fill" : "exclamationmark.circle.fill",
-                    ready: model.hasAccessibilityPermission
+                    title: model.isPracticing ? "No locking" : (model.hasAccessibilityPermission ? "Lock allowed" : "Lock permission"),
+                    symbol: model.isPracticing ? "lock.open" : (model.hasAccessibilityPermission ? "checkmark.circle.fill" : "exclamationmark.circle.fill"),
+                    ready: model.isPracticing || model.hasAccessibilityPermission
                 )
                 Spacer(minLength: 0)
             }
@@ -163,13 +179,13 @@ struct SettingsView: View {
                     )
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 6) {
-                            Text(model.currentRSSI.map { "\($0) dBm" } ?? "Connection only")
+                            Text(model.currentRSSI.map { "\($0) dBm" } ?? (model.currentSignal.presence == .missing ? "No signal" : "Connected"))
                                 .font(.headline.monospacedDigit())
                             Text(model.signalQuality.rawValue)
                                 .font(.caption.weight(.medium))
                                 .foregroundStyle(.secondary)
                         }
-                        Text("Filtered live signal; threshold is \(Int(model.threshold)) dBm")
+                        Text("\(model.signalSummary) · Trigger \(Int(model.threshold)) dBm")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -180,6 +196,7 @@ struct SettingsView: View {
                             .foregroundStyle(.green)
                     }
                     Button("Calibrate…") { model.beginCalibration() }
+                        .disabled(model.isPracticing)
                         .help("Measure a device-specific lock boundary")
                 }
             } else {
@@ -288,7 +305,7 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 7) {
             Label("For reliable phone detection", systemImage: "info.circle.fill")
                 .font(.subheadline.bold())
-            Text("A phone must maintain a Bluetooth connection or actively advertise BLE. Silent iPhones and Android phones cannot provide distance readings to macOS; use a BLE beacon app, connected wearable/headset, or dedicated beacon for the most reliable result.")
+            Text("Try Practice before relying on a device. BLE devices need regular advertisements. A connected headset without a signal reading can only report disconnection. A silent phone or a changing Bluetooth identifier can look like an absence.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

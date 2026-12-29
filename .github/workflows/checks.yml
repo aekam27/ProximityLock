@@ -1,0 +1,36 @@
+name: macOS checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-package:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Test debug and optimized builds
+        run: |
+          xcrun swift test
+          xcrun swift test -c release
+      - name: Build and check the universal app
+        run: ./build-app.sh
+      - name: Verify the distributed ZIP and run the offline scenario
+        working-directory: .app-build
+        run: |
+          shasum -a 256 -c SHA256SUMS
+          ditto -x -k ProximityLock-macOS-*.zip "$RUNNER_TEMP/expanded"
+          app="$RUNNER_TEMP/expanded/Proximity Lock.app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          plutil -lint "$app/Contents/Info.plist"
+          xcrun lipo -archs "$app/Contents/MacOS/ProximityLock"
+          "$app/Contents/MacOS/ProximityLock" --replay

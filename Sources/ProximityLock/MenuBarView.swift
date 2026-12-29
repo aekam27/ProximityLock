@@ -8,12 +8,12 @@ struct MenuBarView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 10) {
-                Image(systemName: model.phase.symbol)
+                Image(systemName: model.menuBarSymbol)
                     .font(.title2)
                     .foregroundStyle(statusColor)
                     .frame(width: 28)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(model.phase.shortTitle)
+                    Text(model.statusTitle)
                         .font(.headline)
                     Text(model.selectedDevice?.name ?? "No device selected")
                         .font(.caption)
@@ -29,10 +29,16 @@ struct MenuBarView: View {
 
             Divider()
 
-            Toggle("Monitoring armed", isOn: Binding(
-                get: { model.isArmed },
-                set: { model.setArmed($0) }
-            ))
+            if model.isPracticing {
+                Text("Simulated locks: \(model.practiceCount)").font(.caption)
+                Button("End Practice") { model.setPractice(false) }
+            } else {
+                Toggle("Monitoring armed", isOn: Binding(
+                    get: { model.isArmed },
+                    set: { model.setArmed($0) }
+                ))
+                .disabled(model.isCalibrationPresented)
+            }
 
             Button {
                 NSApp.activate(ignoringOtherApps: true)
